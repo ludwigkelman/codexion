@@ -1,10 +1,12 @@
-#include <pthread.h>
-#include <stdbool.h> 
 #include <stdio.h>
-#include <unistd.h>
-#include <string.h>
 #include <stdlib.h>
+#include <stdbool.h>
+#include <string.h>
+#include <pthread.h>
+#include <sys/time.h>
+#include <unistd.h>
 #include <stdint.h>
+
 
 /*
 typedef struct s_philo {
@@ -227,7 +229,10 @@ int main(void) {
 }
 
 */
-#define TOTAL_THREADS 2
+
+// encnedido 1, apagado 0
+
+#define TOTAL_THREADS 3
 typedef struct Table {
     long time_to_bornout;
     long time_to_compile;
@@ -235,6 +240,8 @@ typedef struct Table {
     long time_to_refactor;
     long coldown;
     int number_of_compiles_required;
+    long start_time;
+    long simulacion_terminada;
 } Table;
 
 typedef struct Dongle {
@@ -243,6 +250,13 @@ typedef struct Dongle {
     // registro de llamadas == heap
     Table *table;
 } Dongle;
+
+typedef struct Watcher {
+    int total_threads;
+
+    pthread_cond_t cond;
+    pthread_mutex_t mutex;
+} Watcher; 
 
 typedef struct Coder {
     int idCoder;
@@ -256,86 +270,136 @@ typedef struct Coder {
     pthread_t thread;
 } Coder;
 
-typedef struct Watcher {
-    int total_threads;
-
-    pthread_cond_t cond;
-    pthread_mutex_t mutex;
-} Watcher; 
-
-void watcher_vigila(Coder *s) {
-    pthread_mutex_lock(&s->mutex); // bloqueamos el dongle o el watcher ?
-
-    // Si hay recursos libres y nadie esperando antes, entra directo
-    if (s->valor > 0 && s->tamano_heap == 0) {
-        s->valor--;
-        pthread_mutex_unlock(&s->mutex);
-        return;
-    }
-
-    while (!mi_nodo.turno_despertar) {
-        pthread_cond_wait(&s->cond, &s->mutex);
-    }
-
-    pthread_mutex_unlock(&s->mutex);
+int64_t get_time_ms(void) {
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return (tv.tv_sec * 1000LL) + (tv.tv_usec / 1000);
 }
 
+void smart_sleep(int64_t ms) {
+    int64_t start = get_time_ms();
+    while ((get_time_ms() - start) < ms) {
+        usleep(500);
+    }
+}
 
-void watcher_avisa(Coder *s) {
-    pthread_mutex_lock(&s->mutex);
+#include <stdio.h>
+#include <inttypes.h> // Para PRId64 (portabilidad en printf de int64_t)
 
-    if (s->tamano_heap > 0) {
-        // Saca al hilo más urgente y le cede el turno directamente
-        NodoHilo *siguiente = heap_extraer_min(s);
-        siguiente->turno_despertar = 1;
-        pthread_cond_broadcast(&s->cond);
-    } else {
-        // Nadie esperando: devuelve el recurso al contador
-        s->valor++;
+// Función interna protegida por mutex
+static void print_log(Coder *coder, const char *mensaje, int es_burnout) {
+    Watcher *watch = coder->watch;
+    Table *table = coder->table; // <-- Apuntamos a table
+
+    pthread_mutex_lock(&watch->mutex);
+
+    if (!table->simulacion_terminada) {
+        int64_t timestamp = get_time_ms() - table->start_time;
+        printf("%" PRId64 " %d %s\n", timestamp, coder->idCoder, mensaje);
+
+        if (es_burnout) {
+            table->simulacion_terminada = 1;
+        }
     }
 
-    pthread_mutex_unlock(&s->mutex);
+    pthread_mutex_unlock(&watch->mutex);
+}
+
+// --- TUS 5 FUNCIONES ESPECÍFICAS ---
+
+void print_taken_dongle(Coder *coder) {
+    print_log(coder, "has taken a dongle", 0);
+}
+
+void print_compiling(Coder *coder) {
+    print_log(coder, "is compiling", 0);
+}
+
+void print_debugging(Coder *coder) {
+    print_log(coder, "is debugging", 0);
+}
+
+void print_refactoring(Coder *coder) {
+    print_log(coder, "is refactoring", 0);
+}
+
+void print_burned_out(Coder *coder) {
+    print_log(coder, "burned out", 1);
+}
+
+// si una variable puede estar siendo escuchada o modificada por otro hilo tiene que ser protegida
+
+// lock -> while (!condicion) wait -> cambiar estado -> unlock -> (trabajar fuera)
+void coger_dongle(Coder *s) {
+    Watcher *watch = s->watch;
+    Dongle *dongleLeft = s->dongleLeft;
+    Dongle *dongleRight = s->dongleRight;
+
+    pthread_mutex_lock(&watch->mutex);
+
+    while ((!dongleLeft->disponible || !dongleRight->disponible) && !s->table->simulacion_terminada) {
+        pthread_cond_wait(&watch->cond, &watch->mutex);
+    }
+
+    if (!s->table->simulacion_terminada) {
+        dongleLeft->disponible = 0;
+        dongleRight->disponible = 0;
+
+        int64_t timestamp = get_time_ms() - s->table->start_time;
+        printf("%" PRId64 " %d has taken a dongle\n", timestamp, s->idCoder);
+        printf("%" PRId64 " %d has taken a dongle\n", timestamp, s->idCoder);
+    }
+
+    pthread_mutex_unlock(&watch->mutex);
+}
+
+// lock -> cambiar estado -> signal -> broadcast -> unlock
+void soltar_dongle(Coder *s) {
+    Watcher *watch = s->watch;
+    Dongle *dongleLeft = s->dongleLeft;
+    Dongle *dongleRight = s->dongleRight;
+
+    pthread_mutex_lock(&watch->mutex);
+
+    // es necesario bloquear tanto en uno como en otro porque estamos cambiando una variable que puede estar siendo modificada en todo el proceso
+    dongleLeft->disponible = 1;
+    dongleRight->disponible = 1;
+
+    // ahora hermanos, actuad
+    pthread_cond_broadcast(&watch->cond);
+
+    pthread_mutex_unlock(&watch->mutex);
 }
 
 
 void* ciclo_vida(void *arg) {
     Coder *coder = (Coder *)arg;
-
+    Watcher *watch = coder->watch;
     // watcher vigila
     Dongle *primero = (coder->idCoder % 2 == 0) ? coder->dongleRight : coder->dongleLeft;
     Dongle *segundo = (coder->idCoder % 2 == 0) ? coder->dongleLeft : coder->dongleRight;
 
     for (int i = 0; i < 10; i++) { // 10 es el número total de compilados
-        // cuando un coder pide un dongle como los dos piden el mismo el que no lo haya cogido se queda suspendido
-        pthread_mutex_lock(primero->mutex);
-        pthread_mutex_lock(segundo->mutex);
+        coger_dongle(coder);
 
-        // pasan a no estar disponibles
-        primero->disponible = 1;
-        segundo->disponible = 1;
+        print_compiling(coder);
+        smart_sleep(coder->table->time_to_compile);
 
+        soltar_dongle(coder);
 
-        while(coder->)
+        print_debugging(coder);
+        smart_sleep(coder->table->time_to_debug);
 
-        // compilado - debugear -refactorizar
-        printf("Hello\n %i", coder->idCoder);
+        print_refactoring(coder);
+        smart_sleep(coder->table->time_to_refactor);
 
-
-        // pasan a estar disponibles
-        primero->disponible = 0;
-        segundo->disponible = 0;
-
-        pthread_mutex_unlock(segundo->mutex);
-        pthread_mutex_unlock(primero->mutex);
     }
-    printf("Hello")
 
-    // watcher avisa
-
+    return NULL;
 }
 
 void wake_up_watcher(Watcher *s, int total_hilos) {
-    s->total_hilos = total_hilos;
+    s->total_threads = total_hilos;
     // s->tamano_heap = 0;
     pthread_mutex_init(&s->mutex, NULL);
     pthread_cond_init(&s->cond, NULL);
@@ -353,7 +417,7 @@ int main() {
     int total_hilos = 10;
     Watcher watch;
 
-    wake_up_watcher(&watcher, total_hilos);
+    wake_up_watcher(&watch, total_hilos);
 
     Coder *coders;
     Dongle *dongles;
@@ -364,6 +428,8 @@ int main() {
         .time_to_refactor = 100,
         .coldown = 50,
         .number_of_compiles_required = 5,
+        .start_time = 0,              // Se inicializa justo antes de crear los hilos
+        .simulacion_terminada = 0,
     };
 
     coders = malloc(TOTAL_THREADS * sizeof(Coder));
@@ -373,11 +439,12 @@ int main() {
     for (int i = 0; i < TOTAL_THREADS; i++) {
         coders[i].idCoder = i;
         coders[i].table = &table;
+        coders[i].watch = &watch;
 
         dongles[i].idDongle = i;
         dongles[i].table = &table;
         // 0 no es disponible - 1 si es disponible
-        dongles[i].disponible = 0;
+        dongles[i].disponible = 1;
     }
 
     // asignar los dongles a cada uno de los coders
@@ -390,10 +457,9 @@ int main() {
     }    
 
     // iniciar hilos y mutex
-    for (int i = 0; i < TOTAL_THREADS; i++) {
-        pthread_mutex_init(&dongles[i].mutex, NULL);
-    }
-
+    // Fijamos el tiempo 0 justo antes de arrancar los hilos
+    table.start_time = get_time_ms(); 
+    
     for (int i = 0; i < TOTAL_THREADS; i++) {
         pthread_create(&coders[i].thread, NULL, ciclo_vida, &coders[i]);
     }
@@ -401,9 +467,12 @@ int main() {
     // destruir
     for (int i = 0; i < TOTAL_THREADS; i++) {
         pthread_join(coders[i].thread, NULL);
-        pthread_mutex_destroy(&dongles[i].mutex);
+        pthread_mutex_destroy(&watch.mutex);
     }
 
+    sleep_watcher(&watch);
 
-    sleep_watcher(&watcher)
+    free(dongles);
+    free(coders);
 }
+
