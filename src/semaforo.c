@@ -6,9 +6,18 @@
 #include <sys/time.h>
 #include <unistd.h>
 #include <stdint.h>
+#include <inttypes.h> // Para PRId64 (portabilidad en printf de int64_t)
 
-// encnedido 1, apagado 0
-#define TOTAL_THREADS 3
+// encendido 1, apagado 0
+/*
+Estado inicial	¿Cómo está el sistema justo antes de entrar?
+Precondiciones	¿Qué debe cumplirse para que pueda ejecutarse correctamente?
+Estado modificado	¿Qué variables o recursos puede alterar?
+Postcondiciones	¿Qué garantías ofrece al terminar?
+Invariantes: ¿Qué propiedades deben mantenerse siempre, incluso mientras la función está ejecutándose? 
+ *
+*/
+#define TOTAL_THREADS 10
 
 /*
 typedef struct {
@@ -17,6 +26,53 @@ typedef struct {
     int turno_despertar; // 0 = esperando, 1 = le toca ejecutar
 } NodoHilo;
 */
+
+/* ! Sobre INVARIANTES: Si esta propiedad dejase de cumplirse 
+ * ¿podría producirse un comportamiento incorrecto?
+ * 
+ * ¿Necesita esta función conocer el estado de [insertart struct]?
+ */ 
+
+
+/*
+ * OBJETIVO: Crear un programa concurrente que permita a diferentes Coders hacer uso de recursos compartidos
+ * 
+ * 1. N Coders (caso base 1) estan sentados en un hub circular. En el medio hay un Quantum Compiler
+ * 
+ * 2. Los Coders compilan, debugean o refactorizan alternativamente. No pueden hacer más de una acción a la vez
+ *
+ * 3. Hay USB dongles (Dongles) en la mesa. Hay tantos Dongles como Coders
+ * 
+ * 4. El Coder necesita dos Dongles para compilar
+ * 
+ * 5. Cuando acaban de compilar dejan los Dongles en la mesa y empiezan a debuggear y luego a refactorizar.
+ * 
+ * 6. La simulación termina cuando un Coder se quema (Burnout) porque no ha compilado a tiempo
+ * 
+ * 7. Todos los Coders tienen que compilar regularmente y no quemarse (Burnout)
+ * 
+ * 8. Los Coders no se comunican entre sí
+ * 
+ * 9. Los Coders no saben si alguno se va a quemar
+ * 
+ * ***************************** INVARIANTES **************************************
+ * 
+ * Un Dongle nunca puede pertenecer simultáneamente a dos Coders
+ * 
+ * Un Coder solo puede compilar si posee dos Dongles
+ * 
+ * Una solicitud concedida no puede peermanecer en el heap de solicitudes pendientes
+ * 
+ * Un Coder no puede recibir dos concesiones simultáneas
+ * 
+ * Toda modificación del estado compartido protegido debe respetar el protocolo del mutex
+ * 
+ * Una simulación terminada no debe conceder nuevas solicitudes
+ * 
+ * Cada recurso adquirido debe liberarse exactamente una vez
+ * 
+*/
+
 
 typedef struct Table {
     long time_to_bornout;
@@ -61,11 +117,108 @@ typedef struct Coder {
     pthread_t thread;
 } Coder;
 
+
+/*
+ * FUNCIÓN: get_time_ms
+ * PROPOSITO: obtener el tiempo en milisegundos (1000)
+ *
+ * INPUT:
+ * - ninguno
+ *
+ * OUTPUT:
+ * - devolver milisegundos
+ *
+ * ESTADO INICIAL:
+ * - 
+ *
+ * PRECONDICIONES:
+ * - 
+ *
+ * INVARIANTES:
+ * -
+ *
+ * OPERACIONES:
+ * 1.
+ * 2.
+ * 3.
+ *
+ * ESTADO MODIFICADO:
+ * - 
+ *
+ * POSTCONDITIONS:
+ * - 
+ *
+ * ERROR CASES:
+ * - 
+ *
+ * EDGE CASES:
+ * - 
+ *
+ * SYNCHRONIZATION:
+ * - Mutex ownership:
+ * - Shared resources:
+ * - Condition variables:
+ *
+ * TESTS:
+ * - Normal case:
+ * - Boundary case:
+ * - Error case:
+ */
+
 int64_t get_time_ms(void) {
     struct timeval tv;
     gettimeofday(&tv, NULL);
     return (tv.tv_sec * 1000LL) + (tv.tv_usec / 1000);
 }
+
+/*
+ * FUNCIÓN: smart_sleep
+ * PROPOSITO: dormir el hilo un rango determinado. Permite simular operaciones de consumo
+ *
+ * INPUT:
+ * - milisegundos (duración de espera expresada en milisegundos) 
+ *
+ * OUTPUT:
+ * - ninguno
+ *
+ * ESTADO INICIAL:
+ * - El hilo que invoca la función esta ejecutando un ciclo de vida
+ *
+ * PRECONDICIONES:
+ * - ms debe ser un valor no negativo. El reloj debe estar disponible
+ *
+ * INVARIANTES:
+ * - El instante incial [start] permanece constante durante la espera
+ * - La condición de salida [(get_time_ms() - start) < ms] depende del tiempo transcurrido, no del número de iteraciones
+ *
+ * OPERACIONES:
+ * 1. Registrar instante inicial
+ * 2. Consultar repetidamente el tiempo transcurrido
+ * 3. Suspender (dormir) temporalmente el hilo
+ * 4. Finalizar cuando el intervalo haya transcurrido
+ *
+ * ESTADO MODIFICADO:
+ * - 
+ *
+ * POSTCONDITIONS:
+ * - 
+ *
+ * ERROR CASES:
+ * - 
+ *
+ * EDGE CASES:
+ * - 
+ *
+ * SYNCHRONIZATION:
+ * - Mutex ownership:
+ * - Shared resources:
+ * - Condition variables:
+ *
+ * TESTS:
+ * - Normal case:
+ * - Boundary case:
+ * - Error case:
+ */
 
 void smart_sleep(int64_t ms) {
     int64_t start = get_time_ms();
@@ -74,10 +227,62 @@ void smart_sleep(int64_t ms) {
     }
 }
 
-#include <stdio.h>
-#include <inttypes.h> // Para PRId64 (portabilidad en printf de int64_t)
-
-// Función interna protegida por mutex
+/*
+ * FUNCIÓN: print_log
+ * PROPOSITO: Registrar los eventos de los Coders evitando que los mensajes se mezclen y garantizando la coherencia del estado de simulación
+ *
+ * INPUT:
+ * - mensaje: descripción del evento
+ * - coder: Coder que genera el evento
+ *  -es_bornout: indica si el evento representa un burnout 
+ *
+ * OUTPUT:
+ * - Ninguno
+ *
+ * ESTADO INICIAL:
+ * - El Coder y Watcher están inicializados, y el hilo invocador puede acceder a sus estructuras
+ *
+ * PRECONDICIONES:
+ * - el Coder debe de estar instanciado
+ * - el mensaje apunta a una cadena terminada en nulo
+ * - es_burnout pertenece al conjunto {0, 1}
+ *
+ * INVARIANTES:
+ * - El acceso al estado compartido protegido por el mutex está sincronizado
+ * - La simulación no vuelve a activarse mediante esta función una vez terminada
+ *
+ * OPERACIONES:
+ * 1. Excluir la acción
+ * 2. Comprobar la situación de la simulación
+ * 3. Calcular la franja temporal
+ * 4. Mostrar el mensaje junto a la franja temporal
+ * 5. Actualizar el estado de la simulación 
+ * 6. Devolver el mutex
+ * 
+ * ESTADO MODIFICADO:
+ * - El estado de la salida del programa: se escribe un mensaje por stdout
+ * - table->simulación_terminada: puede pasar de 0 a 1 si es_burnout vale 1 y la simulación todavía está activa
+ *
+ * POSTCONDITIONS:
+ * - Si la simulación estaba activa, el mensaje se imprime
+ * - Si es_burnout == 1 y la simulación estaba activa, simulación_terminada queda establecida a 1
+ *
+ * ERROR CASES:
+ * - 
+ *
+ * EDGE CASES:
+ * - 
+ *
+ * SYNCHRONIZATION:
+ * - Mutex ownership:
+ * - Shared resources:
+ * - Condition variables:
+ *
+ * TESTS:
+ * - Normal case:
+ * - Boundary case:
+ * - Error case:
+ */
 static void print_log(Coder *coder, const char *mensaje, int es_burnout) {
     Watcher *watch = coder->watch;
     Table *table = coder->table;
@@ -96,7 +301,40 @@ static void print_log(Coder *coder, const char *mensaje, int es_burnout) {
     pthread_mutex_unlock(&watch->mutex);
 }
 
-// --- TUS 5 FUNCIONES ESPECÍFICAS ---
+/*
+ * FUNCIÓN: print_taken_dongle, print_compiling, print_debugging, print_burned_out, print_refactoring
+ * PROPÓSITO: Ajustar el mensaje para cada acción del coder, delegando su impresión en print_log
+ *
+ * INPUT:
+ * - coder: Coder que realiza la acción
+ *
+ * OUTPUT:
+ * - stdout con e
+ *
+ * ESTADO INICIAL:
+ * - Coder y Watcher instanciados
+ *
+ * PRECONDICIONES:
+ * - el Coder debe de estar instanciado
+ * - el mensaje apunta a una cadena terminada en nulo
+ * - es_burnout pertenece al conjunto {0, 1}
+ * 
+ * INVARIANTES:
+ * - No modifican directamente el estado del Coder ni de los dongles
+ * - La sincronización del registro queda delegada en print_log
+ *
+ * OPERACIONES:
+ * -
+ * 
+ * ESTADO MODIFICADO:
+ * - stdout: puede imprimirse un mensaje
+ * - table->simulación_terminada: puede pasar de 0 a 1 en el caso de print_burned_out
+ *
+ * POSTCONDICIONES:
+ * - Si la simulación estaba activa, el mensaje se imprime
+ * - Si es_burnout == 1 y la simulación estaba activa, simulación_terminada queda establecida a 1
+ *
+ */
 
 void print_taken_dongle(Coder *coder) {
     print_log(coder, "has taken a dongle", 0);
@@ -121,6 +359,35 @@ void print_burned_out(Coder *coder) {
 // si una variable puede estar siendo escuchada o modificada por otro hilo tiene que ser protegida
 
 // lock -> while (!condicion) wait -> cambiar estado -> unlock -> (trabajar fuera)
+
+/*
+ * FUNCIÓN: coger_dongle
+ * PROPÓSITO: 
+ *
+ * INPUT:
+ * - 
+ *
+ * OUTPUT:
+ * - 
+ *
+ * ESTADO INICIAL:
+ * - 
+ *
+ * PRECONDICIONES:
+ * - 
+ *
+ * INVARIANTES:
+ * - 
+ *
+ * OPERACIONES:
+ * 1. 
+ *
+ * ESTADO MODIFICADO:
+ * - 
+ *
+ * POSTCONDICIONES:
+ * - 
+ */
 void coger_dongle(Coder *s) {
     Watcher *watch = s->watch;
     Dongle *dongleLeft = s->dongleLeft;
@@ -149,24 +416,56 @@ void coger_dongle(Coder *s) {
 }
 
 // lock -> cambiar estado -> signal -> broadcast -> unlock
-void soltar_dongle(Coder *s) {
-    Watcher *watch = s->watch;
-    Dongle *dongleLeft = s->dongleLeft;
-    Dongle *dongleRight = s->dongleRight;
+/*
+ * FUNCIÓN: soltar_dongle
+ * PROPÓSITO: Devolver los dos dongles para que los demás coders puedan acceder a ellos
+ *
+ * INPUT:
+ * - coder: Coder que realiza el evento
+ *
+ * OUTPUT:
+ * - ninguno
+ *
+ * ESTADO INICIAL:
+ * - Coder y Watcher instanciados
+ *
+ * PRECONDICIONES:
+ * - Watcher y Coder deben de estar instanciados
+ * - Los dongles->disponible deben de estar instanciados en 0 (no deben de estar disponibles para los demás coders)
+ * - Coder debe disponer de dos dongles (a ambos lados)
+ * 
+ * 
+ * 1. INVARIANTES:
+ * - Los demás coders son despertados por una llamada general
+ * - El estado de los dongles pasa a ser disponible
+ *
+ * OPERACIONES:
+ * -
+ * 
+ * ESTADO MODIFICADO:
+ * - 
+ *
+ * POSTCONDICIONES:
+ * - dongles->disponible pasa a tener valor 1
+ * - Todos los hilos son despertados 
+ * 
+ */
+void soltar_dongle(Coder *coder) {
+    Watcher *watch = coder->watch;
+    Dongle *dongleLeft = coder->dongleLeft;
+    Dongle *dongleRight = coder->dongleRight;
 
-    // es necesario bloquear tanto en uno como en otro porque estamos cambiando una variable que puede estar siendo modificada en todo el proceso
     pthread_mutex_lock(&watch->mutex);
 
     dongleLeft->disponible = 1;
     dongleRight->disponible = 1;
-    // s->granted = 0;
+    // coder->granted = 0;
 
     // Coder *next_coder = examinar_primer_coder(watch); // no es un pop
-    // ahora hermanos, actuad
     pthread_cond_broadcast(&watch->cond);
     /*
     if ((!next_coder->dongleLeft->disponible && !next_coder->dongleRight->disponible) 
-            && !s->table->simulacion_terminada) {
+            && !coder->table->simulacion_terminada) {
         eliminar_primer_coder_de_lista(watch);
         next_coder->granted = 1;
         pthread_cond_signal(&watch->cond[next_coder->idCoder]);
@@ -175,6 +474,7 @@ void soltar_dongle(Coder *s) {
     */
     pthread_mutex_unlock(&watch->mutex);
 }
+
 
 
 void* ciclo_vida(void *arg) {
@@ -205,7 +505,7 @@ void wake_up_watcher(Watcher *s, int total_hilos) {
     s->total_threads = total_hilos;
     // s->tamano_heap = 0;
     pthread_mutex_init(&s->mutex, NULL);
-    pthread_cond_init(&s->cond, NULL); 
+    pthread_cond_init(&s->cond, NULL);
     /*
     for(int i = 0; i < total_hilos; i++) {
         //pthread_cond_init(&s->cond[i], NULL); 
@@ -271,7 +571,7 @@ int main() {
 
         coders[i].dongleLeft = &dongles[idLeft];
         coders[i].dongleRight = &dongles[idRight];
-    }    
+    } 
 
     // iniciar hilos y mutex
     // Fijamos el tiempo 0 justo antes de arrancar los hilos
