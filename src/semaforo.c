@@ -74,6 +74,7 @@ typedef struct {
 */
 
 
+
 typedef struct Table {
     long time_to_bornout;
     long time_to_compile;
@@ -98,8 +99,8 @@ typedef struct Watcher {
     int total_threads;
 
     // Heap *heap
-    //pthread_cond_t cond[TOTAL_THREADS];
-    pthread_cond_t cond;
+    pthread_cond_t cond[TOTAL_THREADS];
+    // pthread_cond_t cond;
     pthread_mutex_t mutex;
 } Watcher; 
 
@@ -388,32 +389,33 @@ void print_burned_out(Coder *coder) {
  * POSTCONDICIONES:
  * - 
  */
-void coger_dongle(Coder *s) {
-    Watcher *watch = s->watch;
-    Dongle *dongleLeft = s->dongleLeft;
-    Dongle *dongleRight = s->dongleRight;
+void coger_dongle(Coder *coder) {
+    Watcher *watch = coder->watch;
+    Dongle *dongleLeft = coder->dongleLeft;
+    Dongle *dongleRight = coder->dongleRight;
 
     pthread_mutex_lock(&watch->mutex);
 
     // insertar en heap (watcher, coder)
 
-    // ! while (!s->granted)
-    while((!dongleLeft->disponible || !dongleRight->disponible) && !s->table->simulacion_terminada) {
-        //pthread_cond_wait(&watch->cond[s->idCoder], &watch->mutex);
-        pthread_cond_wait(&watch->cond, &watch->mutex);
+    // ! while (!coder->granted)
+    while((!dongleLeft->disponible || !dongleRight->disponible) && !coder->table->simulacion_terminada) {
+        pthread_cond_wait(&watch->cond[coder->idCoder], &watch->mutex);
+        // pthread_cond_wait(&watch->cond, &watch->mutex);
     }
 
-    if (!s->table->simulacion_terminada) {
+    if (!coder->table->simulacion_terminada) {
         dongleLeft->disponible = 0;
         dongleRight->disponible = 0;
 
-        int64_t timestamp = get_time_ms() - s->table->start_time;
-        printf("%" PRId64 " %d has taken a dongle\n", timestamp, s->idCoder);
-        printf("%" PRId64 " %d has taken a dongle\n", timestamp, s->idCoder);
+        int64_t timestamp = get_time_ms() - coder->table->start_time;
+        printf("%" PRId64 " %d has taken a dongle\n", timestamp, coder->idCoder);
+        printf("%" PRId64 " %d has taken a dongle\n", timestamp, coder->idCoder);
     }
 
     pthread_mutex_unlock(&watch->mutex);
 }
+
 
 // lock -> cambiar estado -> signal -> broadcast -> unlock
 /*
@@ -462,7 +464,13 @@ void soltar_dongle(Coder *coder) {
     // coder->granted = 0;
 
     // Coder *next_coder = examinar_primer_coder(watch); // no es un pop
-    pthread_cond_broadcast(&watch->cond);
+    for (int i = 0; i < watch->total_threads; i++) { // Thundering Herd
+        pthread_cond_signal(&watch->cond[i]);
+    }
+
+    //pthread_cond_broadcast(&watch->cond);
+    
+    
     /*
     if ((!next_coder->dongleLeft->disponible && !next_coder->dongleRight->disponible) 
             && !coder->table->simulacion_terminada) {
@@ -505,12 +513,10 @@ void wake_up_watcher(Watcher *s, int total_hilos) {
     s->total_threads = total_hilos;
     // s->tamano_heap = 0;
     pthread_mutex_init(&s->mutex, NULL);
-    pthread_cond_init(&s->cond, NULL);
-    /*
+    // pthread_cond_init(&s->cond, NULL);
     for(int i = 0; i < total_hilos; i++) {
-        //pthread_cond_init(&s->cond[i], NULL); 
+        pthread_cond_init(&s->cond[i], NULL); 
     }
-    */
 }
 
 
@@ -518,12 +524,10 @@ void wake_up_watcher(Watcher *s, int total_hilos) {
 
 void sleep_watcher(Watcher *s) {
     pthread_mutex_destroy(&s->mutex);
-    pthread_cond_destroy(&s->cond);
-    /*
+    // pthread_cond_destroy(&s->cond);
     for(int i = 0; i < s->total_threads; i++) {
         pthread_cond_destroy(&s->cond[i]);
     }
-    */
 }
 
 
