@@ -127,6 +127,8 @@ int mirar_la_mesa(Programador *programador) {
 void dar_usbs(Monitor *monitor, int indice) {
     monitor->programadores[indice]->usbDrc->estaDisponible = 0;
     monitor->programadores[indice]->usbIzq->estaDisponible = 0;
+
+    monitor->programadores[indice]->ultima_compilación = get_time_ms();
 }
 
 void levantando_acta(Monitor *monitor, Programador *programador) {
@@ -139,21 +141,10 @@ void levantando_acta(Monitor *monitor, Programador *programador) {
         return ;
     }
 
-    int indice_esperado = programador->id;
-    for(int i = 0; i < monitor->hilos_totales; i++) {   
-        if(monitor->programadores[i]->esAutorizado) {
-            if (monitor->programadores[i]->ultima_compilación < programador->ultima_compilación) {
-            indice_esperado = i;
-            }
-        }
-    }
-
-    if (indice_esperado == programador->id) {
-        programador->esAutorizado = 1;
-    }
+    programador->esAutorizado = 1;
 }
 
-void pedimos_acceso(Programador *programaor) {
+void pedimos_acceso(Programador *programador) {
     assert(programador != NULL);
     assert(programador->monitor != NULL);
     pthread_mutex_lock(&programador->monitor->candado);
@@ -202,9 +193,7 @@ void devolvemos_usbs(Programador *programador) {
 
     // coldown usbs
     // smart_sleep(programador->tablilla->cooldown);
-            // actualizamos ultima compilación.
-    programador->ultima_compilación = get_time_ms();
-    
+            // actualizamos ultima compilación.    
     thunder_herd(programador);
 
     pthread_mutex_unlock(&programador->monitor->candado);
